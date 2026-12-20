@@ -1,0 +1,351 @@
+name: Build Android APK Only
+
+# Run manually from master, or check upstream stable releases once a day.
+# No desktop or iOS build jobs. No secrets passed to upstream Gradle code.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '35 5 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ymusic-android-stable
+  cancel-in-progress: false
+
+env:
+  AUDIO_PATCH: fa8e007725159b5f6abc4f68f3033c38a05573df
+  FFMPEG_BUILD_REPO: ymusic-io/ffmpeg-build
+  SAVE_CACHE: 'true'
+  ORG_GRADLE_PROJECT_sentryEnvironment: beta
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.select.outputs.build }}
+      tag: ${{ steps.select.outputs.tag }}
+      sha: ${{ steps.select.outputs.sha }}
+      release_tag: ${{ steps.select.outputs.release_tag }}
+      ffmpeg_ref: ${{ steps.select.outputs.ffmpeg_ref }}
+      ndk: ${{ steps.select.outputs.ndk }}
+      sdk_platform: ${{ steps.select.outputs.sdk_platform }}
+    steps:
+      - name: Select a new stable upstream release
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_SIGNING: ${{ secrets.YMUSIC_SIGNING != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_SIGNING" != true ]]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Set repository secret YMUSIC_SIGNING before running a signed build."
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 1; fi
+            exit 0
+          fi
+          tag="$(gh api repos/ymusic-io/YMusicV4/releases/latest --jq .tag_name)"
+          [[ "$tag" =~ ^release-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version="${tag#release-v}"
+          release_tag="audio-only-v$version"
+          # List releases and compare exact tag; API errors stop the build.
+          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          if grep -Fxq "$release_tag" <<< "$existing"; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "Already published $release_tag."
+            exit 0
+          fi
+          sha="$(gh api "repos/ymusic-io/YMusicV4/commits/$tag" --jq .sha)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/ymusic-io/YMusicV4/contents/.github/workflows/release.yml?ref=$sha" --jq .content | base64 -d > /tmp/upstream.yml
+          ffmpeg_ref="$(sed -nE 's/^  FFMPEG_BUILD_REF: ([0-9a-f]{40})$/\1/p' /tmp/upstream.yml)"
+          ndk="$(sed -nE 's/^  NDK_VERSION: ([0-9.]+)$/\1/p' /tmp/upstream.yml)"
+          sdk_platform="$(grep -oE 'platforms;android-[0-9]+(\.[0-9]+)?' /tmp/upstream.yml | sort -u | sed 's/platforms;android-//')"
+          [[ "$ffmpeg_ref" =~ ^[0-9a-f]{40}$ && "$ndk" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sdk_platform" =~ ^[0-9]+(\.[0-9]+)?$ ]]
+          printf 'tag=%s\nsha=%s\nrelease_tag=%s\nffmpeg_ref=%s\nndk=%s\nsdk_platform=%s\nbuild=true\n' "$tag" "$sha" "$release_tag" "$ffmpeg_ref" "$ndk" "$sdk_platform" >> "$GITHUB_OUTPUT"
+
+  ffmpeg-android:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    env:
+      FFMPEG_BUILD_REF: ${{ needs.prepare.outputs.ffmpeg_ref }}
+      NDK_VERSION: ${{ needs.prepare.outputs.ndk }}
+      SDK_PLATFORM: ${{ needs.prepare.outputs.sdk_platform }}
+    name: ffmpeg ${{ matrix.slug }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { slug: android-armeabi-v7a, runner: ubuntu-24.04 }
+          - { slug: android-arm64-v8a, runner: ubuntu-24.04 }
+          - { slug: android-x86, runner: ubuntu-24.04 }
+          - { slug: android-x86_64, runner: ubuntu-24.04 }
+    steps:
+      - id: cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ffmpeg-build/out/${{ matrix.slug }}
+          # Android packs also key on the NDK: a pack must not outlive the toolchain it was built with.
+          key: ffmpeg-${{ matrix.slug }}-${{ env.FFMPEG_BUILD_REF }}-ndk${{ env.NDK_VERSION }}
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ env.FFMPEG_BUILD_REPO }}
+          ref: ${{ env.FFMPEG_BUILD_REF }}
+          path: ffmpeg-build
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+
+      # The NDK from the cache the android job saves; sdkmanager, retried, when that misses.
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          # ANDROID_HOME of the ubuntu-24.04 image (a with: input cannot read the runner's env).
+          path: /usr/local/lib/android/sdk/ndk/${{ env.NDK_VERSION }}
+          key: ndk-${{ env.NDK_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Install NDK
+        run: |
+          ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
+          [ "$ANDROID_HOME" = /usr/local/lib/android/sdk ] ||
+            echo "::warning::ANDROID_HOME is $ANDROID_HOME: the NDK cache path no longer matches it"
+          for attempt in 1 2 3; do
+            [ -f "$ndk/source.properties" ] && break
+            rm -rf "$ndk"
+            if [ "$attempt" -gt 1 ]; then
+              echo "::warning::sdkmanager could not install ndk;$NDK_VERSION, retrying in $((attempt * 30)) s"
+              sleep $((attempt * 30))
+            fi
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null || true
+          done
+          [ -f "$ndk/source.properties" ] || { echo "::error::sdkmanager could not install ndk;$NDK_VERSION" >&2; exit 1; }
+          echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-$SDK_PLATFORM" > /dev/null
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: ffmpeg-build
+        run: |
+          sudo apt-get update && sudo apt-get install -y nasm automake autoconf libtool pkg-config patchelf
+          scripts/build-android.sh "${SLUG#android-}" || {
+            # A dependency's configure failure prints only its verdict; the reason is in its log.
+            for log in .deps-$SLUG/.build/*/config.log; do
+              [ -f "$log" ] && { echo "::group::$log"; tail -n 80 "$log"; echo "::endgroup::"; }
+            done
+            exit 1
+          }
+        env:
+          SLUG: ${{ matrix.slug }}
+
+      - if: steps.cache.outputs.cache-hit != 'true' && env.SAVE_CACHE == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ffmpeg-build/out/${{ matrix.slug }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      # The builds take the pack from this job, not from the cache: a tag's miss is never saved. tar keeps
+      # the executable bits and symlinks an artifact would drop.
+      - name: Hand the pack on
+        run: tar -cf "ffmpeg-$SLUG.tar" -C ffmpeg-build/out "$SLUG"
+        env:
+          SLUG: ${{ matrix.slug }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ffmpeg-${{ matrix.slug }}
+          path: ffmpeg-${{ matrix.slug }}.tar
+          retention-days: 7
+          if-no-files-found: error
+
+  android:
+    needs: [prepare, ffmpeg-android]
+    if: needs.prepare.outputs.build == 'true'
+    outputs:
+      source_tree: ${{ steps.patch.outputs.tree }}
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: ${{ needs.prepare.outputs.ndk }}
+      SDK_PLATFORM: ${{ needs.prepare.outputs.sdk_platform }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: YMusicV4
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Apply the audio-only patch to the selected upstream release
+        id: patch
+        working-directory: YMusicV4
+        env:
+          BASE_SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/ymusic-io/YMusicV4.git "$BASE_SHA"
+          git checkout --detach "$BASE_SHA"
+          git config user.name "YMusic Audio Only"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch --no-tags origin "$AUDIO_PATCH"
+          GIT_COMMITTER_DATE="$(git show -s --format=%cI "$BASE_SHA")" git cherry-pick "$AUDIO_PATCH"
+          grep -Fq 'val audioConfig = next.copy(audioOnly = true)' player/src/commonMain/kotlin/io/ymusic/player/PlayerImpl.kt
+          if grep -Fq 'qualityChoices(player)' commonUi/src/commonMain/kotlin/io/ymusic/ui/NowPlaying.kt; then
+            echo "::error::Video quality selector has returned"; exit 1
+          fi
+          echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: ffmpeg-android-*
+          path: ffmpeg-packs
+          merge-multiple: true
+      - name: Unpack the ffmpeg packs
+        run: |
+          mkdir -p ffmpeg-build/out
+          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+            tar -xf "ffmpeg-packs/ffmpeg-android-$abi.tar" -C ffmpeg-build/out
+          done
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      # Gradle User Home (wrapper, dependencies, the build cache), saved by master only.
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+        with:
+          cache-read-only: ${{ env.SAVE_CACHE != 'true' }}
+      # The npm cache npx installs esbuild and typescript from, keyed on their pins.
+      - id: npx
+        working-directory: YMusicV4
+        shell: bash
+        run: |
+          version() { sed -n "s/.*const val $1 = \"\([^\"]*\)\".*/\1/p" buildSrc/src/main/kotlin/Dependencies.kt; }
+          echo "key=npx-$RUNNER_OS-$RUNNER_ARCH-esbuild$(version esbuild)-typescript$(version typescript)" >> "$GITHUB_OUTPUT"
+      - id: npx-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm
+          key: ${{ steps.npx.outputs.key }}
+      # The ffmpeg packs' NDK, for :quickjs and :mse's CMake builds (they honor ANDROID_NDK_ROOT). Cached
+      # (saved by master), so a release does not depend on Google's download, which flakes.
+      - id: ndk
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          # ANDROID_HOME of the ubuntu-24.04 image (a with: input cannot read the runner's env).
+          path: /usr/local/lib/android/sdk/ndk/${{ env.NDK_VERSION }}
+          key: ndk-${{ env.NDK_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install NDK
+        run: |
+          ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
+          [ "$ANDROID_HOME" = /usr/local/lib/android/sdk ] ||
+            echo "::warning::ANDROID_HOME is $ANDROID_HOME: the NDK cache path no longer matches it"
+          for attempt in 1 2 3; do
+            [ -f "$ndk/source.properties" ] && break
+            rm -rf "$ndk"
+            if [ "$attempt" -gt 1 ]; then
+              echo "::warning::sdkmanager could not install ndk;$NDK_VERSION, retrying in $((attempt * 30)) s"
+              sleep $((attempt * 30))
+            fi
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null || true
+          done
+          [ -f "$ndk/source.properties" ] || { echo "::error::sdkmanager could not install ndk;$NDK_VERSION" >&2; exit 1; }
+          echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-$SDK_PLATFORM" > /dev/null
+      - if: steps.ndk.outputs.cache-hit != 'true' && env.SAVE_CACHE == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /usr/local/lib/android/sdk/ndk/${{ env.NDK_VERSION }}
+          key: ${{ steps.ndk.outputs.cache-primary-key }}
+      - name: Assemble Android APKs
+        working-directory: YMusicV4
+        run: ./gradlew -Pproduction=true :androidApp:assembleRelease :engine-js:closureJs :engine-js:closurePlayerJs
+      - if: steps.npx-cache.outputs.cache-hit != 'true' && env.SAVE_CACHE == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm
+          key: ${{ steps.npx.outputs.key }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: intermediate-debug-signed-do-not-install
+          path: YMusicV4/androidApp/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-and-publish:
+    needs: [prepare, android]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Reproduce and verify source tree
+        env:
+          BASE_SHA: ${{ needs.prepare.outputs.sha }}
+          SOURCE_TREE: ${{ needs.android.outputs.source_tree }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/ymusic-io/YMusicV4.git "$BASE_SHA"
+          git checkout --detach "$BASE_SHA"
+          git config user.name "YMusic Audio Only"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch --no-tags origin "$AUDIO_PATCH"
+          GIT_COMMITTER_DATE="$(git show -s --format=%cI "$BASE_SHA")" git cherry-pick "$AUDIO_PATCH"
+          [[ "$(git rev-parse HEAD^{tree})" == "$SOURCE_TREE" ]]
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: intermediate-debug-signed-do-not-install
+          path: input
+      - name: Re-sign APKs with the owner's permanent key
+        env:
+          SIGNING_JSON: ${{ secrets.YMUSIC_SIGNING }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keyfile="$RUNNER_TEMP/ymusic.p12"
+          trap 'rm -f "$keyfile"' EXIT
+          export KS_PASSWORD="$(jq -er .password <<< "$SIGNING_JSON")"
+          echo "::add-mask::$KS_PASSWORD"
+          jq -er .pfx <<< "$SIGNING_JSON" | base64 --decode > "$keyfile"
+          unset SIGNING_JSON
+          alias="$(keytool -list -v -J-Duser.language=en -J-Duser.country=US -storetype PKCS12 -keystore "$keyfile" -storepass:env KS_PASSWORD | sed -n 's/^Alias name: //p')"
+          [[ -n "$alias" && "$alias" != *$'\n'* ]]
+          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          [[ -x "$apksigner" ]]
+          mkdir -p signed
+          shopt -s nullglob
+          apks=(input/*.apk)
+          [[ "${#apks[@]}" -eq 4 ]]
+          for apk in "${apks[@]}"; do
+            name="$(basename "$apk")"
+            "$apksigner" sign --ks "$keyfile" --ks-type PKCS12 --ks-key-alias "$alias" --ks-pass env:KS_PASSWORD --key-pass env:KS_PASSWORD --out "signed/$name" "$apk"
+            "$apksigner" verify --verbose --print-certs "signed/$name"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-apks-signed
+          path: signed/*.apk
+          if-no-files-found: error
+      - name: Publish signed Android APKs and exact patched source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          BASE_SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" >/dev/null; then
+            git fetch --no-tags origin "refs/tags/$RELEASE_TAG"
+            [[ "$(git rev-parse FETCH_HEAD^{tree})" == "$(git rev-parse HEAD^{tree})" ]]
+          else
+            git tag "$RELEASE_TAG"
+            git push origin "refs/tags/$RELEASE_TAG"
+          fi
+          gh release create "$RELEASE_TAG" --verify-tag --title "YMusic Audio Only ${UPSTREAM_TAG#release-v}" --notes "Android-only build. Upstream: https://github.com/ymusic-io/YMusicV4/releases/tag/$UPSTREAM_TAG ($BASE_SHA). Audio-only patch: $AUDIO_PATCH. Choose your phone ABI (usually arm64-v8a). APK signatures verified; playback not tested on a phone." signed/*.apk
