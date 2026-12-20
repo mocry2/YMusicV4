@@ -1,11 +1,9 @@
 name: Build Android APK Only
 
-# Run manually from master, or check upstream stable releases once a day.
+# Manual runs from master only; fetch the latest stable upstream release on demand.
 # No desktop or iOS build jobs. No secrets passed to upstream Gradle code.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '35 5 * * *'
 
 permissions:
   contents: read
