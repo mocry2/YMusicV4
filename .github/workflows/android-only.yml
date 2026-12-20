@@ -65,6 +65,32 @@ jobs:
           [[ "$ffmpeg_ref" =~ ^[0-9a-f]{40}$ && "$ndk" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sdk_platform" =~ ^[0-9]+(\.[0-9]+)?$ ]]
           printf 'tag=%s\nsha=%s\nrelease_tag=%s\nffmpeg_ref=%s\nndk=%s\nsdk_platform=%s\nbuild=true\n' "$tag" "$sha" "$release_tag" "$ffmpeg_ref" "$ndk" "$sdk_platform" >> "$GITHUB_OUTPUT"
 
+      - name: Validate permanent signing key before compilation
+        if: steps.select.outputs.build == 'true'
+        env:
+          SIGNING_JSON: ${{ secrets.YMUSIC_SIGNING }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keyfile="$RUNNER_TEMP/validate-ymusic.p12"
+          trap 'rm -f "$keyfile"' EXIT
+          if ! KS_PASSWORD="$(jq -er '.password | strings | select(length > 0)' <<< "$SIGNING_JSON" 2>/dev/null)"; then
+            echo "::error::YMUSIC_SIGNING is not the expected JSON. Copy signing-backup.json into the repository secret."
+            exit 1
+          fi
+          export KS_PASSWORD
+          echo "::add-mask::$KS_PASSWORD"
+          if ! jq -er '.pfx | strings | select(length > 0)' <<< "$SIGNING_JSON" 2>/dev/null | base64 --decode > "$keyfile" 2>/dev/null; then
+            echo "::error::The signing key data is invalid."
+            exit 1
+          fi
+          unset SIGNING_JSON
+          if ! keytool -list -v -J-Duser.language=en -J-Duser.country=US -storetype PKCS12 -keystore "$keyfile" -storepass:env KS_PASSWORD 2>/dev/null | grep -q 'Entry type: PrivateKeyEntry'; then
+            echo "::error::The PKCS12 key or its password is invalid."
+            exit 1
+          fi
+          echo "Signing key validated."
+
   ffmpeg-android:
     needs: prepare
     if: needs.prepare.outputs.build == 'true'
