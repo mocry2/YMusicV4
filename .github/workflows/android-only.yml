@@ -14,12 +14,90 @@ concurrency:
 
 env:
   AUDIO_PATCH: fa8e007725159b5f6abc4f68f3033c38a05573df
+  AUDIO_PATCH_REVISION: r2
+  SIGNING_CERT_SHA256: '7034708e657c248411102a4280589fb0869f900c083560fb8db1aba934ce048d'
+  AUDIO_LOCK_SCRIPT: |
+    from pathlib import Path
+    import re
+
+    def replace_once(text, old, new, label):
+        if text.count(old) != 1:
+            raise SystemExit(f"Audio-only patch cannot be verified: {label}")
+        return text.replace(old, new)
+
+    player = Path("player/src/commonMain/kotlin/io/ymusic/player/PlayerImpl.kt")
+    text = player.read_text()
+    text = replace_once(text, "MutableStateFlow(PlaybackConfig())",
+                        "MutableStateFlow(PlaybackConfig(audioOnly = true))", "initial config")
+    text = replace_once(text, "MutableStateFlow(VideoQualityState.DEFAULT)",
+                        "MutableStateFlow(VideoQualityState(emptyList(), VideoQualityState.AUDIO_ONLY, VideoQualityState.AUDIO_ONLY))",
+                        "quality state")
+    text = replace_once(text, "videoHidden = videoHidden) }",
+                        "audioOnly = true, videoHidden = true) }", "engine config")
+    text = replace_once(text, "pushConfig(currentConfig.copy(audioOnly = audioOnly))",
+                        "pushConfig(currentConfig.copy(audioOnly = true))", "audio-only setter")
+    old = """    override fun selectVideoQuality(quality: String) {
+            if (quality == VideoQualityState.AUDIO_ONLY) {
+                setAudioOnly(true)
+                return
+            }
+            pushConfig(
+                currentConfig.copy(
+                    preferVideoQuality = quality to nextSeq(),
+                    audioOnly = false,
+                ),
+            )
+        }"""
+    new = """    override fun selectVideoQuality(quality: String) {
+            setAudioOnly(true)
+        }"""
+    text = replace_once(text, old, new, "video-quality setter")
+    text = replace_once(text,
+                        "        bindCapability(engine as? VideoQualitySelectable, _videoQuality, VideoQualityState.DEFAULT) { it.videoQuality }\n",
+                        "", "engine quality binding")
+    if text.count("val audioConfig = next.copy(audioOnly = true)") != 1 or "audioOnly = false" in text:
+        raise SystemExit("Audio-only config invariant failed")
+    player.write_text(text)
+
+    now = Path("commonUi/src/commonMain/kotlin/io/ymusic/ui/NowPlaying.kt")
+    text = now.read_text()
+    if re.search(r"\b(?:qualityChoices|selectVideoQuality)\s*\(", text):
+        raise SystemExit("Video quality selector has returned")
+    old = """                        CaptionToggle(player, graph.settings, offTint = Color(0xFFDCDCDC))
+                            ActionIcon(
+                                Icons.Default.Fullscreen,
+                                stringResource(Res.string.cd_fullscreen),
+                                tint = Color(0xFFDCDCDC),
+                                onClick = onFullscreen,
+                            )"""
+    new = """                        if (!showsAudioOnly(player)) {
+                                CaptionToggle(player, graph.settings, offTint = Color(0xFFDCDCDC))
+                                ActionIcon(
+                                    Icons.Default.Fullscreen,
+                                    stringResource(Res.string.cd_fullscreen),
+                                    tint = Color(0xFFDCDCDC),
+                                    onClick = onFullscreen,
+                                )
+                            }"""
+    text = replace_once(text, old, new, "portrait video controls")
+    old = "            FullscreenToggle(fullscreen, iconSize, hitSize, onToggleFullscreen)"
+    if text.count(old) != 2:
+        raise SystemExit("Unexpected fullscreen control layout")
+    text = text.replace(old, "            if (!showsAudioOnly(player)) FullscreenToggle(fullscreen, iconSize, hitSize, onToggleFullscreen)")
+    now.write_text(text)
+    ui = Path("commonUi/src/commonMain/kotlin")
+    for path in ui.rglob("*.kt"):
+        if path.name != "AppGraph.kt" and re.search(r"\b(?:selectVideoQuality|setAudioOnly)\s*\(\s*false\b|\bselectVideoQuality\s*\(", path.read_text()):
+            if path.name != "PipCoordinator.kt":
+                raise SystemExit(f"Unexpected playback video control: {path}")
+    print("Audio-only source lock verified.")
   FFMPEG_BUILD_REPO: ymusic-io/ffmpeg-build
   SAVE_CACHE: 'true'
   ORG_GRADLE_PROJECT_sentryEnvironment: beta
 
 jobs:
   prepare:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     outputs:
       build: ${{ steps.select.outputs.build }}
@@ -46,7 +124,7 @@ jobs:
           tag="$(gh api repos/ymusic-io/YMusicV4/releases/latest --jq .tag_name)"
           [[ "$tag" =~ ^release-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           version="${tag#release-v}"
-          release_tag="audio-only-v$version"
+          release_tag="audio-only-v$version-$AUDIO_PATCH_REVISION"
           # List releases and compare exact tag; API errors stop the build.
           existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
           if grep -Fxq "$release_tag" <<< "$existing"; then
@@ -211,10 +289,10 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git fetch --no-tags origin "$AUDIO_PATCH"
           GIT_COMMITTER_DATE="$(git show -s --format=%cI "$BASE_SHA")" git cherry-pick "$AUDIO_PATCH"
-          grep -Fq 'val audioConfig = next.copy(audioOnly = true)' player/src/commonMain/kotlin/io/ymusic/player/PlayerImpl.kt
-          if grep -Fq 'qualityChoices(player)' commonUi/src/commonMain/kotlin/io/ymusic/ui/NowPlaying.kt; then
-            echo "::error::Video quality selector has returned"; exit 1
-          fi
+          python3 -c "$AUDIO_LOCK_SCRIPT"
+          git add -u
+          GIT_COMMITTER_DATE="$(git show -s --format=%cI "$BASE_SHA")" git commit -m "Lock Android playback to audio only" -m "Rust: n/a. Android-only build."
+          git diff --exit-code
           echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -284,7 +362,10 @@ jobs:
           key: ${{ steps.ndk.outputs.cache-primary-key }}
       - name: Assemble Android APKs
         working-directory: YMusicV4
-        run: ./gradlew -Pproduction=true :androidApp:assembleRelease :engine-js:closureJs :engine-js:closurePlayerJs
+        run: |
+          set -euo pipefail
+          ./gradlew --no-build-cache -Pproduction=true :androidApp:assembleRelease :engine-js:closureJs :engine-js:closurePlayerJs
+          git diff --exit-code -- player commonUi androidApp
       - if: steps.npx-cache.outputs.cache-hit != 'true' && env.SAVE_CACHE == 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -318,6 +399,9 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git fetch --no-tags origin "$AUDIO_PATCH"
           GIT_COMMITTER_DATE="$(git show -s --format=%cI "$BASE_SHA")" git cherry-pick "$AUDIO_PATCH"
+          python3 -c "$AUDIO_LOCK_SCRIPT"
+          git add -u
+          GIT_COMMITTER_DATE="$(git show -s --format=%cI "$BASE_SHA")" git commit -m "Lock Android playback to audio only" -m "Rust: n/a. Android-only build."
           [[ "$(git rev-parse HEAD^{tree})" == "$SOURCE_TREE" ]]
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
@@ -348,9 +432,14 @@ jobs:
           apks=(input/*.apk)
           [[ "${#apks[@]}" -eq 4 ]]
           for apk in "${apks[@]}"; do
-            name="$(basename "$apk")"
+            name="$(basename "$apk" .apk)-audio-only-$AUDIO_PATCH_REVISION.apk"
             "$apksigner" sign --ks "$keyfile" --ks-type PKCS12 --ks-key-alias "$alias" --ks-pass env:KS_PASSWORD --key-pass env:KS_PASSWORD --out "signed/$name" "$apk"
-            "$apksigner" verify --verbose --print-certs "signed/$name"
+            verification="$("$apksigner" verify --verbose --print-certs "signed/$name")"
+            printf '%s\n' "$verification"
+            grep -Eiq "certificate SHA-256 digest: ${SIGNING_CERT_SHA256}$" <<< "$verification" || {
+              echo "::error::APK certificate differs from the previous release"
+              exit 1
+            }
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -372,4 +461,4 @@ jobs:
             git tag "$RELEASE_TAG"
             git push origin "refs/tags/$RELEASE_TAG"
           fi
-          gh release create "$RELEASE_TAG" --verify-tag --title "YMusic Audio Only ${UPSTREAM_TAG#release-v}" --notes "Android-only build. Upstream: https://github.com/ymusic-io/YMusicV4/releases/tag/$UPSTREAM_TAG ($BASE_SHA). Audio-only patch: $AUDIO_PATCH. Choose your phone ABI (usually arm64-v8a). APK signatures verified; playback not tested on a phone." signed/*.apk
+          gh release create "$RELEASE_TAG" --verify-tag --title "YMusic Audio Only ${UPSTREAM_TAG#release-v} ($AUDIO_PATCH_REVISION)" --notes "Android-only build. Upstream: https://github.com/ymusic-io/YMusicV4/releases/tag/$UPSTREAM_TAG ($BASE_SHA). Audio-only patch: $AUDIO_PATCH + hardened playback lock ($AUDIO_PATCH_REVISION). Choose your phone ABI (usually arm64-v8a). APK signatures verified; playback not tested on a phone." signed/*.apk
