@@ -475,8 +475,9 @@ internal class PlayerImpl(
 
     /** Update the held config and push it to the active engine (the one application path). */
     private fun pushConfig(next: PlaybackConfig) {
-        if (next == currentConfig) return
-        currentConfig = next
+        val audioConfig = next.copy(audioOnly = true)
+        if (audioConfig == currentConfig) return
+        currentConfig = audioConfig
         _currentEngine.value?.setConfig(engineConfig)
     }
 
