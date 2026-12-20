@@ -159,8 +159,6 @@ import io.ymusic.player.Player
 import io.ymusic.player.Progress
 import io.ymusic.player.QueueMore
 import io.ymusic.player.QueueState
-import io.ymusic.player.VideoQualityOption
-import io.ymusic.player.VideoQualityState
 import io.ymusic.player.isEnded
 import io.ymusic.player.isPlaying
 import io.ymusic.settings.AppSettings
@@ -173,7 +171,6 @@ import io.ymusic.ui.resources.a11y_downloaded
 import io.ymusic.ui.resources.a11y_now_playing
 import io.ymusic.ui.resources.a11y_playback_position
 import io.ymusic.ui.resources.a11y_x_of_y
-import io.ymusic.ui.resources.audio_only
 import io.ymusic.ui.resources.badge_live
 import io.ymusic.ui.resources.captions_auto_translate
 import io.ymusic.ui.resources.captions_off
@@ -241,7 +238,6 @@ import io.ymusic.ui.resources.sound_eq
 import io.ymusic.ui.resources.sponsor_block_excluded
 import io.ymusic.ui.resources.sponsor_block_included
 import io.ymusic.ui.resources.up_next
-import io.ymusic.ui.resources.video_quality_auto
 import io.ymusic.ui.resources.yt_playlist_queue_empty
 import io.ymusic.ui.sponsorblock.SponsorBlockState
 import kotlinx.coroutines.delay
@@ -1178,17 +1174,6 @@ private fun BoxScope.VideoOnlyControls(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             OverlayTimeLabel(player, progress, { scrubMs }, Modifier.weight(1f).padding(start = DesignSpacing.Space8 * scale))
-            qualityChoices(player)?.let { choices ->
-                QualityChip(
-                    choices.label,
-                    choices.options,
-                    choices.selectedId,
-                    ink = OverlayInk,
-                    outline = OverlayInk.copy(alpha = 0.6f),
-                    scale = scale,
-                ) { player.selectVideoQuality(it) }
-                Spacer(Modifier.width(DesignSpacing.Space4 * scale))
-            }
             CaptionToggle(player, coordinator.graph.settings, offTint = OverlayInk, iconSize = iconSize, hitSize = hitSize)
             if (onSelectRotation != null) RotationMenuButton(rotation, onSelectRotation, iconSize, hitSize)
             if (onShowQueue != null) QueueToggle(shown = false, iconSize, hitSize, onShowQueue)
@@ -1676,10 +1661,9 @@ private fun BoxScope.PlaybackErrorText(
     }
 }
 
-/** chevron-down · [right:] download · sponsorblock · sleep timer · quality chip · ⋮ (reload + tracks). */
+/** chevron-down · [right:] download · sponsorblock · sleep timer · ⋮ (reload + tracks). */
 @Composable
 private fun PlayerTopBar(coordinator: PlaybackCoordinator, onClose: () -> Unit) {
-    val player = coordinator.player
     Row(
         // Paddings/gaps shave the ActionIcon hit-inset (8dp) so the glyphs keep the bar's metrics.
         Modifier.fillMaxWidth()
@@ -1693,9 +1677,6 @@ private fun PlayerTopBar(coordinator: PlaybackCoordinator, onClose: () -> Unit) 
         DownloadAction(coordinator)
         SponsorBlockToggle(coordinator, rememberSponsorBlockState(coordinator))
         PlayerSleepTimerButton(coordinator)
-        qualityChoices(player)?.let { choices ->
-            QualityChip(choices.label, choices.options, choices.selectedId) { player.selectVideoQuality(it) }
-        }
         PlayerMoreMenu(coordinator)
     }
 }
@@ -1833,29 +1814,6 @@ internal fun QualityChip(
         )
         QualityMenu(open, options, selectedId, onSelect = { onSelect(it); open = false }, onDismiss = { open = false })
     }
-}
-
-/** The current quality's label, the choices, and the preferred one; null while the item offers no choice. */
-private class QualityChoices(val label: String, val options: List<Pair<String, String>>, val selectedId: String?)
-
-@Composable
-private fun qualityChoices(player: io.ymusic.player.Player): QualityChoices? {
-    val quality by player.videoQuality.collectAsStateWithLifecycle()
-    val audioOnlyLabel = stringResource(Res.string.audio_only)
-    val autoQualityLabel = stringResource(Res.string.video_quality_auto)
-    fun qualityLabel(option: VideoQualityOption): String = when (option.quality) {
-        VideoQualityState.AUDIO_ONLY -> audioOnlyLabel
-        VideoQualityState.AUTO -> autoQualityLabel
-        else -> option.label
-    }
-    if (quality.options.isEmpty()) return null
-    val label = quality.options.firstOrNull { it.quality == quality.actualQuality }?.let(::qualityLabel)
-        ?: when (quality.actualQuality) {
-            VideoQualityState.AUTO -> autoQualityLabel
-            VideoQualityState.AUDIO_ONLY -> audioOnlyLabel
-            else -> quality.actualQuality
-        }
-    return QualityChoices(label, quality.options.map { it.quality to qualityLabel(it) }, quality.preferredQuality)
 }
 
 @Composable
