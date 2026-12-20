@@ -777,13 +777,15 @@ private fun PortraitNowPlaying(
                         Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        CaptionToggle(player, graph.settings, offTint = Color(0xFFDCDCDC))
-                        ActionIcon(
-                            Icons.Default.Fullscreen,
-                            stringResource(Res.string.cd_fullscreen),
-                            tint = Color(0xFFDCDCDC),
-                            onClick = onFullscreen,
-                        )
+                        if (!showsAudioOnly(player)) {
+                            CaptionToggle(player, graph.settings, offTint = Color(0xFFDCDCDC))
+                            ActionIcon(
+                                Icons.Default.Fullscreen,
+                                stringResource(Res.string.cd_fullscreen),
+                                tint = Color(0xFFDCDCDC),
+                                onClick = onFullscreen,
+                            )
+                        }
                     }
                 }
             }
@@ -1129,7 +1131,7 @@ private fun BoxScope.VideoOverlayControls(
             Box(Modifier.weight(1f))
             CaptionToggle(player, coordinator.graph.settings, offTint = OverlayInk, iconSize = iconSize, hitSize = hitSize)
             if (onHideQueue != null) QueueToggle(shown = true, iconSize, hitSize, onHideQueue)
-            FullscreenToggle(fullscreen, iconSize, hitSize, onToggleFullscreen)
+            if (!showsAudioOnly(player)) FullscreenToggle(fullscreen, iconSize, hitSize, onToggleFullscreen)
         }
         OverlaySeekSlider(player, progress, onScrubMs = { scrubMs = it })
     }
@@ -1187,7 +1189,7 @@ private fun BoxScope.VideoOnlyControls(
                     onClick = onToggleFill,
                 )
             }
-            FullscreenToggle(fullscreen, iconSize, hitSize, onToggleFullscreen)
+            if (!showsAudioOnly(player)) FullscreenToggle(fullscreen, iconSize, hitSize, onToggleFullscreen)
         }
         OverlaySeekSlider(
             player,

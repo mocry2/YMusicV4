@@ -77,7 +77,7 @@ internal class PlayerImpl(
     private val _queue = MutableStateFlow(QueueState())
     override val queue: StateFlow<QueueState> = _queue.asStateFlow()
 
-    private val _videoQuality = MutableStateFlow(VideoQualityState.DEFAULT)
+    private val _videoQuality = MutableStateFlow(VideoQualityState(emptyList(), VideoQualityState.AUDIO_ONLY, VideoQualityState.AUDIO_ONLY))
     override val videoQuality: StateFlow<VideoQualityState> = _videoQuality.asStateFlow()
 
     private val _captions = MutableStateFlow(CaptionState.DEFAULT)
@@ -99,7 +99,7 @@ internal class PlayerImpl(
     override val skipSegments: StateFlow<List<SkipSegment>> = _skipSegments.asStateFlow()
     private var skipSegmentData: SkipSegmentData? = null
 
-    private val _config = MutableStateFlow(PlaybackConfig())
+    private val _config = MutableStateFlow(PlaybackConfig(audioOnly = true))
     override val config: StateFlow<PlaybackConfig> = _config.asStateFlow()
     private var currentConfig: PlaybackConfig
         get() = _config.value
@@ -138,7 +138,7 @@ internal class PlayerImpl(
             val duck = minOf(if (ducked) DUCK_VOLUME else 1f, if (voiceDucked) VOICE_DUCK_VOLUME else 1f)
             it.copy(volume = it.volume * duck * fadeGain)
         }
-            .let { it.copy(volume = it.volume * (if (it.stableVolume) loudnessScale else 1f), videoHidden = videoHidden) }
+            .let { it.copy(volume = it.volume * (if (it.stableVolume) loudnessScale else 1f), audioOnly = true, videoHidden = true) }
 
     /** The engine bound to the current item — internal routing state; not exposed (the UI hands one
      *  video container to the engines and each owns its own surface, so it never needs this). */
@@ -450,20 +450,11 @@ internal class PlayerImpl(
     override fun setStableVolume(enabled: Boolean) = pushConfig(currentConfig.copy(stableVolume = enabled))
 
     override fun setAudioOnly(audioOnly: Boolean) {
-        pushConfig(currentConfig.copy(audioOnly = audioOnly))
+        pushConfig(currentConfig.copy(audioOnly = true))
     }
 
     override fun selectVideoQuality(quality: String) {
-        if (quality == VideoQualityState.AUDIO_ONLY) {
-            setAudioOnly(true)
-            return
-        }
-        pushConfig(
-            currentConfig.copy(
-                preferVideoQuality = quality to nextSeq(),
-                audioOnly = false,
-            ),
-        )
+        setAudioOnly(true)
     }
 
     override fun selectCaption(languageCode: String?) =
@@ -888,7 +879,6 @@ internal class PlayerImpl(
                 maybePreloadNext()
             }
         }
-        bindCapability(engine as? VideoQualitySelectable, _videoQuality, VideoQualityState.DEFAULT) { it.videoQuality }
         bindCapability(engine as? CaptionSelectable, _captions, CaptionState.DEFAULT) { it.captions }
         bindCapability(engine as? CaptionRenderable, _captionLines, emptyList()) { it.captionLines }
         bindCapability(engine as? AudioTrackSelectable, _audioTracks, AudioTrackState.DEFAULT) { it.audioTracks }
