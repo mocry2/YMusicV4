@@ -135,6 +135,7 @@ class DownloadService(
     }
 
     fun enqueue(request: DownloadRequest): String {
+        request.format.requireAudioDownload()
         val id = "${now()}-${request.videoId}-${Random.nextInt(1_000_000)}"
         val task = DownloadTask(
             id = id,

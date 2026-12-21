@@ -26,13 +26,10 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.HighQuality
-import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Subtitles
-import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -77,7 +74,6 @@ import io.ymusic.download.AudioQuality
 import io.ymusic.download.CaptionOption
 import io.ymusic.download.DownloadFileNames
 import io.ymusic.download.DownloadFormat
-import io.ymusic.download.DownloadKind
 import io.ymusic.download.Mp3Encoding
 import io.ymusic.download.StillProcessingException
 import io.ymusic.download.captionsAsLyrics
@@ -85,13 +81,11 @@ import io.ymusic.ui.resources.Res
 import io.ymusic.ui.resources.dialog_cancel
 import io.ymusic.ui.resources.download_action
 import io.ymusic.ui.resources.download_action_detail
-import io.ymusic.ui.resources.download_audio_only
 import io.ymusic.ui.resources.download_audio_track
 import io.ymusic.ui.resources.download_caption_translated
 import io.ymusic.ui.resources.download_captions
 import io.ymusic.ui.resources.download_captions_as_lyrics
 import io.ymusic.ui.resources.download_captions_off
-import io.ymusic.ui.resources.download_container
 import io.ymusic.ui.resources.download_default_track
 import io.ymusic.ui.resources.download_down_to
 import io.ymusic.ui.resources.download_edit_name
@@ -116,7 +110,6 @@ import io.ymusic.ui.resources.download_rename
 import io.ymusic.ui.resources.download_save
 import io.ymusic.ui.resources.download_save_quick
 import io.ymusic.ui.resources.download_save_to
-import io.ymusic.ui.resources.download_video
 import io.ymusic.ui.resources.download_webm_detail
 import io.ymusic.ui.resources.error_live_still_processing
 import io.ymusic.ui.resources.playback_retry_later
@@ -170,17 +163,8 @@ internal fun DownloadSheet(
                 options == null && state.errorCode != null -> ProbeFailed(state.errorCode!!, onRetry, onSignIn)
                 options == null -> ProbeLoading()
                 else -> {
-                    if (state.hasVideo) TypeSegments(state)
-                    if (state.hasVideo && !state.audioOnly) QualityGrid(state) else AudioFormats(state, options.audio)
+                    AudioFormats(state, options.audio)
                     Column {
-                        if (state.format.kind == DownloadKind.VIDEO) {
-                            DropdownOptionRow(
-                                Icons.Outlined.InsertDriveFile,
-                                stringResource(Res.string.download_container),
-                                state.format.displayName(),
-                                containerChoices(state),
-                            )
-                        }
                         if (state.showsAudioQuality) {
                             DropdownOptionRow(
                                 Icons.Outlined.HighQuality,
@@ -290,42 +274,6 @@ internal fun ProbeFailed(code: String, onRetry: () -> Unit, onSignIn: (() -> Uni
             playability == Playability.Unavailable -> Unit
             else -> TextButton(onClick = onRetry) { Text(stringResource(Res.string.retry), color = DesignColors.Accent) }
         }
-    }
-}
-
-@Composable
-private fun TypeSegments(state: DownloadOptionsState) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(DesignColors.SurfaceDim)
-            .padding(DesignSpacing.Space4),
-        horizontalArrangement = Arrangement.spacedBy(DesignSpacing.Space4),
-    ) {
-        Segment(Icons.Outlined.Headphones, stringResource(Res.string.download_audio_only), state.audioOnly, Modifier.weight(1f)) {
-            state.audioOnly = true
-        }
-        Segment(Icons.Outlined.Videocam, stringResource(Res.string.download_video), !state.audioOnly, Modifier.weight(1f)) {
-            state.audioOnly = false
-        }
-    }
-}
-
-@Composable
-private fun Segment(icon: ImageVector, label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    Row(
-        modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) DesignColors.Surface else Color.Transparent)
-            .selectable(selected = selected, role = Role.Tab, onClick = onClick),
-        horizontalArrangement = Arrangement.spacedBy(DesignSpacing.Space8, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val color = if (selected) DesignColors.Ink else DesignColors.InkSecondary
-        Icon(icon, null, Modifier.size(16.dp), tint = color)
-        Text(label, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = color))
     }
 }
 

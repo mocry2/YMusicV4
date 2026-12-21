@@ -29,7 +29,6 @@ import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 import projectcommon.error.TechnicalException
 import projectcommon.error.errorCode
-import projectcommon.json.intOrNull
 import projectcommon.json.string
 import projectcommon.json.stringOrNull
 
@@ -52,8 +51,8 @@ data class QuickDownloadPreset(
         title = video.title,
         artist = null,
         thumbnailUrl = video.thumbs.largestThumbUrl(),
-        format = format,
-        requestedHeight = if (format.kind == DownloadKind.VIDEO) height else null,
+        format = format.takeIf { it.kind == DownloadKind.AUDIO } ?: DownloadFormat.M4A,
+        requestedHeight = null,
         fileName = DownloadFileNames.fromTitle(fileNamePrefix + video.title).ifEmpty { null },
         captions = if (captionLanguage == null) CaptionChoice(emptyList()) else null,
         audioLanguage = audioLanguage,
@@ -95,10 +94,15 @@ data class QuickDownloadPreset(
         fun decode(raw: String, ffmpegAvailable: Boolean): QuickDownloadPreset {
             if (raw.isBlank()) return default(ffmpegAvailable)
             val json = Json.parseToJsonElement(raw).jsonObject
-            val format = DownloadFormat.entries.firstOrNull { it.name == json.string(KEY_FORMAT) } ?: return default(ffmpegAvailable)
+            val savedFormat = DownloadFormat.entries.firstOrNull { it.name == json.string(KEY_FORMAT) } ?: return default(ffmpegAvailable)
+            val format = when (savedFormat) {
+                DownloadFormat.VIDEO_MP4 -> DownloadFormat.M4A
+                DownloadFormat.VIDEO_WEBM -> if (ffmpegAvailable) DownloadFormat.AUDIO_WEBM else DownloadFormat.M4A
+                else -> savedFormat
+            }
             return QuickDownloadPreset(
                 format = format,
-                height = json.intOrNull(KEY_HEIGHT),
+                height = null,
                 audioLanguage = json.stringOrNull(KEY_AUDIO),
                 captionLanguage = json.stringOrNull(KEY_CAPTION),
                 audioQuality = AudioQuality.entries.firstOrNull { it.name == json.stringOrNull(KEY_AUDIO_QUALITY) } ?: AudioQuality.BEST,

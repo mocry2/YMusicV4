@@ -1,6 +1,7 @@
 package io.ymusic.download
 
 import projectcommon.error.CodedError
+import projectcommon.error.TechnicalException
 
 /**
  * The container/codec a download is delivered as. The pipeline that produces each is in
@@ -32,6 +33,10 @@ enum class DownloadFormat(val kind: DownloadKind, val fileExtension: String) {
 val DownloadFormat.captionsAsLyrics: Boolean get() = this == DownloadFormat.MP3 || this == DownloadFormat.AUDIO_WEBM
 
 enum class DownloadKind { AUDIO, VIDEO }
+
+internal fun DownloadFormat.requireAudioDownload() {
+    if (kind != DownloadKind.AUDIO) throw TechnicalException("E70091", "Video downloads are disabled in this build")
+}
 
 /** An audio-only download's size/quality tier, lowest first. */
 enum class AudioQuality { SAVE, MEDIUM, BEST }

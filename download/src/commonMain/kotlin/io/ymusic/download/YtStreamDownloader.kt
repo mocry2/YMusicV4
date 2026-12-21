@@ -111,6 +111,7 @@ class YtStreamDownloader(
         onStreams: suspend (format: DownloadFormat, audio: StreamId, video: StreamId?) -> Unit = { _, _, _ -> },
         onProgress: (done: Long, total: Long) -> Unit,
     ): DownloadedStreams {
+        task.format.requireAudioDownload()
         onPreparing()
         val resolved = resolveSpec(task.videoId)
         var spec = resolved.spec
@@ -182,10 +183,7 @@ class YtStreamDownloader(
             log?.log(Logger.Level.INFO, "${task.videoId} has no Opus audio stream; downloading M4A")
             return DownloadFormat.M4A
         }
-        if (task.format != DownloadFormat.VIDEO_WEBM) return task.format
-        if (FormatSelection.videoNearest(formats, task.requestedHeight, DownloadFormat.VIDEO_WEBM) != null) return task.format
-        log?.log(Logger.Level.INFO, "${task.videoId} has no WebM video stream; downloading MP4")
-        return DownloadFormat.VIDEO_MP4
+        return task.format
     }
 
     /** Choose the audio (and, for video outputs, video) [AdaptiveFormat]s for a [format] output. */
@@ -200,14 +198,7 @@ class YtStreamDownloader(
                 else -> FormatSelection.bestAudio(formats, codec, trackId, language)
             }
             ?: throw TechnicalException("E70011", "no $codec audio format for ${task.videoId} ($format)")
-        val video = if (format.kind == DownloadKind.VIDEO) {
-            task.videoStream?.let { FormatSelection.rememberedVideo(formats, it, format) }
-                ?: FormatSelection.videoNearest(formats, task.requestedHeight, format)
-                ?: throw TechnicalException("E70012", "no video format for ${task.videoId}")
-        } else {
-            null
-        }
-        return audio to video
+        return audio to null
     }
 
     /** GET the caption's WebVTT into a scratch file. A body without cues is a failure, never an empty track. */

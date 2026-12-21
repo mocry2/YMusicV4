@@ -93,6 +93,7 @@ class DownloadPipeline(
         /** The output (WebM video unavailable → MP4) or streams differ from the task's; see [YtStreamDownloader.download]. */
         onStreams: suspend (format: DownloadFormat, audio: StreamId, video: StreamId?) -> Unit = { _, _, _ -> },
     ): Result {
+        task.format.requireAudioDownload()
         // A previous run already produced the final file and failed only to publish it (e.g. the download
         // folder lost its write grant): publish that again, skipping steps 1-2.
         readyOutput(task.id)?.let { ready ->
@@ -139,7 +140,6 @@ class DownloadPipeline(
         if (durationMs > 0) onProgress(0, durationMs)
 
         val audio = streams.audio.scratch
-        val video = streams.video?.scratch
         val out = storage.scratch(task.id, OUT_SCRATCH)
         var outName = OUT_SCRATCH
         val meta = task.tags(streams.artist, streams.loudnessGainDb)
@@ -157,8 +157,7 @@ class DownloadPipeline(
                 ff.toOpus(audio.path, out.path, meta, onFfProgress)
                 outName = withOpusTags(task, out, streams.captions)
             }
-            DownloadFormat.VIDEO_WEBM -> ff.muxWebm(video!!.path, audio.path, out.path, captions = subs, metadata = meta, onProgressUs = onFfProgress)
-            DownloadFormat.VIDEO_MP4 -> ff.muxMp4(video!!.path, audio.path, out.path, subs, meta, onFfProgress)
+            DownloadFormat.VIDEO_WEBM, DownloadFormat.VIDEO_MP4 -> task.format.requireAudioDownload()
         }
 
         // 3. publish the final file (moved out of the scratch folder).

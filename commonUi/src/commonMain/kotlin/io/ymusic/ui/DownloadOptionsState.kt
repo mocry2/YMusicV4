@@ -78,7 +78,7 @@ internal class DownloadOptionsState(
             return if (video.duration != null || probedMs == null) video else video.copy(duration = formatMillis(probedMs), durationMs = probedMs)
         }
 
-    val hasVideo: Boolean get() = options?.video?.isNotEmpty() == true
+    val hasVideo: Boolean get() = false
 
     /** The video containers this video can be downloaded in. */
     val containers: List<DownloadFormat>
@@ -89,11 +89,7 @@ internal class DownloadOptionsState(
         }
 
     val format: DownloadFormat
-        get() = when {
-            audioOnly || !hasVideo -> audioFormat
-            container in containers -> container
-            else -> DownloadFormat.VIDEO_MP4
-        }
+        get() = audioFormat.takeIf { it.kind == io.ymusic.download.DownloadKind.AUDIO } ?: DownloadFormat.M4A
 
     val extension: String get() = "." + format.fileExtension
 

@@ -99,7 +99,7 @@ class DownloadOptions(
             if (audio.isEmpty()) throw TechnicalException("E70042", "download options: no audio format this platform can save")
             return DownloadOptions(
                 durationMs = durationMs,
-                video = if (ffmpegAvailable) videoOptions(formats, raw, durationMs) else emptyList(),
+                video = emptyList(),
                 audio = audio,
                 audioTracks = audioTracks(raw),
                 captions = captionEntries(data).map { CaptionOption(it.languageCode, it.name, it.isAsr, it.isDefault, it.isTranslated) },
