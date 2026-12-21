@@ -14,7 +14,7 @@ concurrency:
 
 env:
   AUDIO_PATCH: fa8e007725159b5f6abc4f68f3033c38a05573df
-  AUDIO_PATCH_REVISION: r2
+  AUDIO_PATCH_REVISION: r3
   SIGNING_CERT_SHA256: '7034708e657c248411102a4280589fb0869f900c083560fb8db1aba934ce048d'
   AUDIO_LOCK_SCRIPT: |
     from pathlib import Path
@@ -91,6 +91,151 @@ env:
             if path.name != "PipCoordinator.kt":
                 raise SystemExit(f"Unexpected playback video control: {path}")
     print("Audio-only source lock verified.")
+
+    # Download UI and engine.
+    ui = Path("commonUi/src/commonMain/kotlin/io/ymusic/ui")
+    download = Path("download/src/commonMain/kotlin/io/ymusic/download")
+
+    def change(path, old, new, label):
+        text = path.read_text()
+        path.write_text(replace_once(text, old, new, label))
+
+    sheet = ui / "DownloadSheet.kt"
+    change(sheet,
+           """                    if (state.hasVideo) TypeSegments(state)
+                        if (state.hasVideo && !state.audioOnly) QualityGrid(state) else AudioFormats(state, options.audio)""",
+           "                    AudioFormats(state, options.audio)", "download audio tab")
+    change(sheet,
+           """                        if (state.format.kind == DownloadKind.VIDEO) {
+                                DropdownOptionRow(
+                                    Icons.Outlined.InsertDriveFile,
+                                    stringResource(Res.string.download_container),
+                                    state.format.displayName(),
+                                    containerChoices(state),
+                                )
+                            }
+    """, "", "download video container")
+    text = sheet.read_text()
+    start = "@Composable\nprivate fun TypeSegments(state: DownloadOptionsState) {"
+    end = "@Composable\nprivate fun SectionLabel("
+    if text.count(start) != 1 or text.count(end) != 1 or text.index(start) >= text.index(end):
+        raise SystemExit("Unexpected download mode controls")
+    text = text[:text.index(start)] + text[text.index(end):]
+    for name in ("androidx.compose.material.icons.outlined.Headphones",
+                 "androidx.compose.material.icons.outlined.Videocam",
+                 "androidx.compose.material.icons.outlined.InsertDriveFile",
+                 "io.ymusic.ui.resources.download_audio_only",
+                 "io.ymusic.ui.resources.download_video",
+                 "io.ymusic.ui.resources.download_container",
+                 "io.ymusic.download.DownloadKind"):
+        text = replace_once(text, "import " + name + "\n", "", "unused video UI import")
+    sheet.write_text(text)
+
+    change(ui / "DownloadOptionsState.kt",
+           "val hasVideo: Boolean get() = options?.video?.isNotEmpty() == true",
+           "val hasVideo: Boolean get() = false", "download dialog mode")
+    change(ui / "DownloadOptionsState.kt",
+           """    val format: DownloadFormat
+            get() = when {
+                audioOnly || !hasVideo -> audioFormat
+                container in containers -> container
+                else -> DownloadFormat.VIDEO_MP4
+            }""",
+           """    val format: DownloadFormat
+            get() = audioFormat.takeIf { it.kind == io.ymusic.download.DownloadKind.AUDIO } ?: DownloadFormat.M4A""", "download dialog output")
+
+    preset_fields = ui / "QuickPresetFields.kt"
+    change(preset_fields,
+           "    val videoFormats = if (ffmpegAvailable) listOf(DownloadFormat.VIDEO_MP4, DownloadFormat.VIDEO_WEBM) else emptyList()\n",
+           "", "quick/playlist video formats")
+    change(preset_fields,
+           """        videoFormats.forEach { container ->
+                MenuGroupLabel("${stringResource(Res.string.download_video)} · ${container.displayName()}")
+                ChoiceMenuItems(
+                    PRESET_HEIGHTS.map { h ->
+                        Choice(heightLabel(h), container == preset.format && h == preset.height) {
+                            onChange(preset.copy(format = container, height = h))
+                        }
+                    },
+                    close,
+                )
+            }
+    """, "", "quick/playlist video menu")
+    change(preset_fields, "import io.ymusic.ui.resources.download_video\n", "", "quick video import")
+    change(preset_fields, "private val PRESET_HEIGHTS = listOf(2160, 1440, 1080, 720, 480, 360)\n\n", "", "quick video heights")
+
+    quick = ui / "QuickDownload.kt"
+    change(quick,
+           """        format = format,
+            requestedHeight = if (format.kind == DownloadKind.VIDEO) height else null,""",
+           """        format = format.takeIf { it.kind == DownloadKind.AUDIO } ?: DownloadFormat.M4A,
+            requestedHeight = null,""", "quick/playlist request format")
+    change(quick,
+           """            val format = DownloadFormat.entries.firstOrNull { it.name == json.string(KEY_FORMAT) } ?: return default(ffmpegAvailable)
+                return QuickDownloadPreset(
+                    format = format,
+                    height = json.intOrNull(KEY_HEIGHT),""",
+           """            val savedFormat = DownloadFormat.entries.firstOrNull { it.name == json.string(KEY_FORMAT) } ?: return default(ffmpegAvailable)
+                val format = when (savedFormat) {
+                    DownloadFormat.VIDEO_MP4 -> DownloadFormat.M4A
+                    DownloadFormat.VIDEO_WEBM -> if (ffmpegAvailable) DownloadFormat.AUDIO_WEBM else DownloadFormat.M4A
+                    else -> savedFormat
+                }
+                return QuickDownloadPreset(
+                    format = format,
+                    height = null,""", "migrate saved video preset")
+    change(quick, "import projectcommon.json.intOrNull\n", "", "unused preset height import")
+
+    change(download / "DownloadOptions.kt",
+           "video = if (ffmpegAvailable) videoOptions(formats, raw, durationMs) else emptyList(),",
+           "video = emptyList(),", "probe exposes audio only")
+    models = download / "DownloadModels.kt"
+    change(models, "import projectcommon.error.CodedError\n",
+           "import projectcommon.error.CodedError\nimport projectcommon.error.TechnicalException\n", "download guard import")
+    change(models, "enum class DownloadKind { AUDIO, VIDEO }\n",
+           """enum class DownloadKind { AUDIO, VIDEO }
+
+    internal fun DownloadFormat.requireAudioDownload() {
+        if (kind != DownloadKind.AUDIO) throw TechnicalException("E70091", "Video downloads are disabled in this build")
+    }
+    """, "audio download guard")
+    change(download / "DownloadService.kt",
+           "    fun enqueue(request: DownloadRequest): String {\n",
+           "    fun enqueue(request: DownloadRequest): String {\n        request.format.requireAudioDownload()\n", "queue guard")
+    pipeline = download / "DownloadPipeline.kt"
+    change(pipeline, "    ): Result {\n        // A previous run",
+           "    ): Result {\n        task.format.requireAudioDownload()\n        // A previous run", "resume/publish guard")
+    change(pipeline, "        val video = streams.video?.scratch\n", "", "video scratch")
+    change(pipeline,
+           """            DownloadFormat.VIDEO_WEBM -> ff.muxWebm(video!!.path, audio.path, out.path, captions = subs, metadata = meta, onProgressUs = onFfProgress)
+                DownloadFormat.VIDEO_MP4 -> ff.muxMp4(video!!.path, audio.path, out.path, subs, meta, onFfProgress)""",
+           "            DownloadFormat.VIDEO_WEBM, DownloadFormat.VIDEO_MP4 -> task.format.requireAudioDownload()", "disable video mux")
+    downloader = download / "YtStreamDownloader.kt"
+    change(downloader, "    ): DownloadedStreams {\n        onPreparing()",
+           "    ): DownloadedStreams {\n        task.format.requireAudioDownload()\n        onPreparing()", "stream download guard")
+    change(downloader,
+           """        if (task.format != DownloadFormat.VIDEO_WEBM) return task.format
+            if (FormatSelection.videoNearest(formats, task.requestedHeight, DownloadFormat.VIDEO_WEBM) != null) return task.format
+            log?.log(Logger.Level.INFO, "${task.videoId} has no WebM video stream; downloading MP4")
+            return DownloadFormat.VIDEO_MP4""",
+           "        return task.format", "remove video output fallback")
+    change(downloader,
+           """        val video = if (format.kind == DownloadKind.VIDEO) {
+                task.videoStream?.let { FormatSelection.rememberedVideo(formats, it, format) }
+                    ?: FormatSelection.videoNearest(formats, task.requestedHeight, format)
+                    ?: throw TechnicalException("E70012", "no video format for ${task.videoId}")
+            } else {
+                null
+            }
+            return audio to video""",
+           "        return audio to null", "no video stream selection")
+    ledger = Path("error-codes.txt")
+    if "E70091" in ledger.read_text():
+        raise SystemExit("Download lock error code already used upstream")
+    change(ledger, "\nE80070 ", "E70091 D video download refused by the audio-only build (download DownloadModels.kt requireAudioDownload)\n\nE80070 ", "download restriction error code")
+    if "TypeSegments(" in sheet.read_text() or "videoFormats" in preset_fields.read_text():
+        raise SystemExit("Video download selector has returned")
+    print("Audio-only download UI, queue, stream and publish locks verified.")
   FFMPEG_BUILD_REPO: ymusic-io/ffmpeg-build
   SAVE_CACHE: 'true'
   ORG_GRADLE_PROJECT_sentryEnvironment: beta
@@ -291,7 +436,7 @@ jobs:
           GIT_COMMITTER_DATE="$(git show -s --format=%cI "$BASE_SHA")" git cherry-pick "$AUDIO_PATCH"
           python3 -c "$AUDIO_LOCK_SCRIPT"
           git add -u
-          GIT_COMMITTER_DATE="$(git show -s --format=%cI "$BASE_SHA")" git commit -m "Lock Android playback to audio only" -m "Rust: n/a. Android-only build."
+          GIT_COMMITTER_DATE="$(git show -s --format=%cI "$BASE_SHA")" git commit -m "Lock Android playback and downloads to audio only" -m "Rust: n/a. Android-only build."
           git diff --exit-code
           echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
 
@@ -365,7 +510,7 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew --no-build-cache -Pproduction=true :androidApp:assembleRelease :engine-js:closureJs :engine-js:closurePlayerJs
-          git diff --exit-code -- player commonUi androidApp
+          git diff --exit-code -- player commonUi androidApp download error-codes.txt
       - if: steps.npx-cache.outputs.cache-hit != 'true' && env.SAVE_CACHE == 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -401,7 +546,7 @@ jobs:
           GIT_COMMITTER_DATE="$(git show -s --format=%cI "$BASE_SHA")" git cherry-pick "$AUDIO_PATCH"
           python3 -c "$AUDIO_LOCK_SCRIPT"
           git add -u
-          GIT_COMMITTER_DATE="$(git show -s --format=%cI "$BASE_SHA")" git commit -m "Lock Android playback to audio only" -m "Rust: n/a. Android-only build."
+          GIT_COMMITTER_DATE="$(git show -s --format=%cI "$BASE_SHA")" git commit -m "Lock Android playback and downloads to audio only" -m "Rust: n/a. Android-only build."
           [[ "$(git rev-parse HEAD^{tree})" == "$SOURCE_TREE" ]]
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
@@ -461,4 +606,4 @@ jobs:
             git tag "$RELEASE_TAG"
             git push origin "refs/tags/$RELEASE_TAG"
           fi
-          gh release create "$RELEASE_TAG" --verify-tag --title "YMusic Audio Only ${UPSTREAM_TAG#release-v} ($AUDIO_PATCH_REVISION)" --notes "Android-only build. Upstream: https://github.com/ymusic-io/YMusicV4/releases/tag/$UPSTREAM_TAG ($BASE_SHA). Audio-only patch: $AUDIO_PATCH + hardened playback lock ($AUDIO_PATCH_REVISION). Choose your phone ABI (usually arm64-v8a). APK signatures verified; playback not tested on a phone." signed/*.apk
+          gh release create "$RELEASE_TAG" --verify-tag --title "YMusic Audio Only ${UPSTREAM_TAG#release-v} ($AUDIO_PATCH_REVISION)" --notes "Android-only build. Upstream: https://github.com/ymusic-io/YMusicV4/releases/tag/$UPSTREAM_TAG ($BASE_SHA). Audio-only patch: $AUDIO_PATCH + hardened playback and download lock ($AUDIO_PATCH_REVISION). Choose your phone ABI (usually arm64-v8a). APK signatures verified; playback not tested on a phone." signed/*.apk
